@@ -1,0 +1,392 @@
+---
+title: "Elecciones"
+output: html_document
+date: "2026-11-29"
+---
+
+# 1. Preguntas
+
+Funcionan como requerimientos: el modelo tiene que poder responderlas.
+
+1. ¿Cómo evolucionó el voto a diputados de cada espacio político en el país entre 2011 y 2025?
+2. ¿Cómo evolucionó la participación electoral entre 2011 y 2025?
+3. ¿En qué provincias fue más baja la participación en 2025, y cómo venían en elecciones anteriores?
+4. ¿Cómo varía el voto en blanco para diputados entre elecciones presidenciales y legislativas?
+5. En el balotaje de 2023, ¿en qué provincias creció más el voto a Milei respecto de la primera vuelta?
+6. ¿En qué provincias tienen más peso las fuerzas provinciales?
+
+Estas preguntas reemplazan a las de la primera versión del diseño: se eligieron preguntas que se responden con las consultas vistas en el curso (filtros, sumas, `GROUP BY`, `ORDER BY` e `INNER JOIN` sobre vistas) y que aprovechan las segundas vueltas y el nivel de sección.
+
+
+# 2. Modelo conceptual
+
+## Entidades
+- elecciones (año y tipo: general o segunda vuelta)
+- cargos (presidente, diputados)
+- distritos (provincias)
+- secciones (departamentos, partidos o comunas). Es una entidad débil: se identifica por distrito + su código.
+- agrupaciones (con el nombre que tuvieron en cada elección y distrito). Es una entidad débil: se identifica por elección + distrito + su código.
+- espacios políticos (agrupamiento propio de las agrupaciones)
+- equivalencias de secciones (qué código usó la DINE para cada sección en cada año). Es una entidad débil: se identifica por distrito + año + código de la DINE.
+
+## Relaciones
+- Un distrito contiene muchas secciones (1:N).
+- Un espacio político agrupa muchas agrupaciones (1:N).
+- En una elección se presentan muchas agrupaciones (1:N).
+- En un distrito compiten muchas agrupaciones (1:N).
+- Las agrupaciones obtienen votos en las secciones, para cada cargo (N:N). Atributo de la relación: votos.
+- Para cada sección, elección y cargo se registran los votos que no son de una agrupación (N:N). Atributos: blancos, nulos, impugnados, recurridos, comando.
+- Para cada sección y elección se registra el padrón (N:N). Atributos: electores, mesas.
+- Un distrito codifica muchas equivalencias de secciones (1:N).
+- A cada sección le corresponden muchas equivalencias, una por año (1:N).
+
+## Atributos
+- distritos: código (clave), nombre
+- secciones: código de distrito + código de sección (clave), nombre, código de sección provincial (vacío donde no existe)
+- elecciones: año + tipo (clave), fecha
+- cargos: código (clave), nombre
+- espacios políticos: código (clave), nombre
+- agrupaciones: elección + distrito + código (clave), nombre
+- equivalencias de secciones: distrito + año + código de la DINE (clave), nombre que usó la DINE
+- votos por agrupación (agrupaciones, secciones, cargos): votos
+- totales por cargo (secciones, elecciones, cargos): blancos, nulos, recurridos, comando, impugnados
+- totales por sección (secciones, elecciones): electores, mesas
+
+## Atributos derivados
+- votantes = suma de todos los tipos de votos
+- participación = votantes / electores
+
+## Decisiones
+
+**Modelo**
+
+- La clave de una elección es año + tipo: en 2015 y 2023 hubo general y segunda vuelta el mismo año.
+- El padrón (electores y mesas) va aparte de los votos, porque no depende del cargo (normalización).
+- Blancos, nulos, recurridos, impugnados y comando se guardan por separado: hacen falta para calcular votantes y participación.
+- El código de agrupación es texto, porque la DINE lo informa con ceros adelante o con prefijo según el año.
+- La sección (departamento, partido o comuna) es el nivel más fino de la base. Una tabla de equivalencias traduce el código que usó la DINE cada año (Santa Fe renumeró en 2023) a la sección de la base, que usa los códigos de 2023.
+
+**Datos**
+
+- Fuente: archivos por mesa del escrutinio provisorio de la DINE, porque la API de resultados dejó de responder. Solo presidente y diputados nacionales, los únicos cargos comparables en todo el país.
+- Los votos del Comando Electoral quedan vacíos (NULL) donde los archivos no los informan, porque no se sabe si fueron cero.
+
+**Clasificación en espacios políticos** (53 espacios, `07_espacios.R`)
+
+- Cada lista va al espacio que la encabeza. Presidente: la misma categoría en todo el país.
+- "Peronismo" es el espacio nacional, y los peronismos provinciales enfrentados a él son fuerza provincial. "JxC (UCR + PRO + CC)" se usa en todos los años.
+- Una lista con 10% o más en su provincia y sin espacio nacional es "Fuerza provincial (nombre)", y con menos va a "Otros".
+- Casos particulares: en La Pampa 2011 el FPV usó el sello del Partido Humanista y se clasificó como Peronismo; en Santa Fe 2011 el FAP se asignó al espacio nacional en los dos cargos; Frente NOS (2019) y Principios y Convicción (2021) no tuvieron pareja por nombre y quedaron en Otros; en 2025, las listas conjuntas de LLA con el PRO o la UCR se asignaron a LLA.
+
+Las diferencias de formato entre años están en la sección 4 ("Formato de los archivos por mesa de cada año").
+
+
+## Diagrama entidad-relación
+
+```{r}
+library(DiagrammeR)
+
+grViz('
+graph der {
+  layout = neato
+  start = 1
+  overlap = false
+  splines = true
+  sep = "+12"
+  node [fontname = "Helvetica", fontsize = 11]
+
+  # Entidades (rectángulos); débiles con doble borde
+  node [shape = box, style = filled, fillcolor = "#E8F0FE"]
+  distritos; elecciones; cargos; espacios [label = "espacios_politicos"]
+  node [peripheries = 2]
+  secciones; agrupaciones; equivalencias [label = "equivalencias_secciones"]
+  node [peripheries = 1]
+
+  # Relaciones (rombos); las que identifican a una entidad débil, con doble borde
+  node [shape = diamond, style = filled, fillcolor = "#FDF2D0"]
+  agrupan; obtienen; registran; empadronan; corresponde [label = "corresponde\\na"]
+  node [peripheries = 2]
+  contiene; presentan; compiten [label = "compiten\\nen"]; codifica
+  node [peripheries = 1]
+
+  # Atributos (elipses); clave subrayada; derivados con borde punteado
+  node [shape = ellipse, style = solid, fillcolor = white]
+  d_id [label = <<U>id</U>>]; d_nom [label = "nombre"]
+  s_id [label = <<U>id</U>>]; s_nom [label = "nombre"]; s_sp [label = "sección\\nprovincial"]
+  e_anio [label = <<U>año</U>>]; e_tipo [label = <<U>tipo</U>>]; e_fecha [label = "fecha"]
+  c_id [label = <<U>id</U>>]; c_nom [label = "nombre"]
+  p_id [label = <<U>id</U>>]; p_nom [label = "nombre"]
+  a_id [label = <<U>id</U>>]; a_nom [label = "nombre"]
+  o_vot [label = "votos"]
+  r_bl [label = "blancos"]; r_nu [label = "nulos"]; r_otr [label = "impugnados,\\nrecurridos,\\ncomando"]
+  r_par [label = "participación", style = dashed]
+  m_ele [label = "electores"]; m_mes [label = "mesas"]
+  q_anio [label = <<U>año</U>>]; q_cod [label = <<U>código DINE</U>>]; q_nom [label = "nombre\\nDINE"]
+
+  # Relaciones con su cardinalidad
+  distritos -- contiene [label = "1"];   contiene -- secciones [label = "N"]
+  espacios -- agrupan [label = "1"];     agrupan -- agrupaciones [label = "N"]
+  elecciones -- presentan [taillabel = "1", labeldistance = 2, labelangle = 0]; presentan -- agrupaciones [label = "N"]
+  distritos -- compiten [label = "1"];   compiten -- agrupaciones [label = "N"]
+  agrupaciones -- obtienen [label = "N"]; secciones -- obtienen [label = "N"]; cargos -- obtienen [label = "N"]
+  secciones -- registran [label = "N"]; elecciones -- registran [label = "N"]; cargos -- registran [label = "N"]
+  secciones -- empadronan [label = "N"]; elecciones -- empadronan [label = "N"]
+  distritos -- codifica [label = "1"]; codifica -- equivalencias [label = "N"]
+  secciones -- corresponde [label = "1"]; corresponde -- equivalencias [label = "N"]
+
+  # Atributos de cada entidad y relación
+  distritos -- {d_id d_nom}
+  secciones -- {s_id s_nom s_sp}
+  elecciones -- {e_anio e_tipo e_fecha}
+  cargos -- {c_id c_nom}
+  espacios -- {p_id p_nom}
+  agrupaciones -- {a_id a_nom}
+  obtienen -- {o_vot}
+  registran -- {r_bl r_nu r_otr r_par}
+  empadronan -- {m_ele m_mes}
+  equivalencias -- {q_anio q_cod q_nom}
+}
+')
+```
+
+En las entidades débiles (secciones, agrupaciones y equivalencias_secciones), la parte de la clave subrayada corresponde al discriminador, que en la notación de la clase va con línea punteada.
+
+## Validación
+
+| Pregunta | Camino en el DER |
+|---|---|
+| 1. Evolución del voto a diputados de cada espacio | espacios_politicos → agrupan → agrupaciones → obtienen (votos, cargo = diputados) → elecciones (por presentan) |
+| 2. Evolución de la participación | secciones → registran y empadronan (votos y electores) → participación, por elección |
+| 3. Participación más baja por provincia en 2025 | distritos → contiene → secciones → registran y empadronan → participación, por elección |
+| 4. Voto en blanco en presidenciales y legislativas | elecciones (tipo = general) → registran (blancos, cargo = diputados y presidente) |
+| 5. Crecimiento de Milei en el balotaje 2023 | distritos → secciones → obtienen (cargo = presidente) → agrupaciones → agrupan → espacios (LLA), en las dos vueltas |
+| 6. Peso de las fuerzas provinciales | distritos → secciones → obtienen (cargo = diputados) → agrupaciones → agrupan → espacios (fuerzas provinciales) |
+
+Las preguntas 3 y 6 comparan provincias entre años: eso es posible porque, al cargar los datos, la tabla de equivalencias traduce el código que usó la DINE cada año a la sección de la base.
+
+
+# 3. Modelo lógico y físico
+
+Cada entidad es una tabla; en las relaciones 1:N, la clave del lado 1 pasa como clave foránea al lado N; cada relación N:N es una tabla intermedia. Las tablas se crean con el script `01_tablas.sql`.
+
+| Tabla | Clave primaria | Otras columnas | Claves foráneas |
+|---|---|---|---|
+| distritos | id | nombre | — |
+| secciones | id_distrito + id | nombre, id_seccion_provincial | id_distrito → distritos |
+| equivalencias_secciones | anio + id_distrito + id_seccion_dine | nombre_dine, id_seccion | id_distrito + id_seccion → secciones |
+| elecciones | anio + tipo | fecha | — |
+| cargos | id | nombre | — |
+| espacios_politicos | id | nombre | — |
+| agrupaciones | anio + tipo + id_distrito + id | nombre, id_espacio | anio + tipo → elecciones; id_distrito → distritos; id_espacio → espacios_politicos |
+| resultados_seccion | anio + tipo + id_distrito + id_seccion + id_agrupacion + id_cargo | votos | → agrupaciones, → secciones, → cargos |
+| totales_seccion | anio + tipo + id_distrito + id_seccion + id_cargo | blancos, nulos, recurridos, comando, impugnados | → elecciones, → secciones, → cargos |
+| padron_seccion | anio + tipo + id_distrito + id_seccion | electores, mesas | → elecciones, → secciones |
+
+Por la tercera forma normal, secciones guarda solo el código de la sección provincial y no su nombre: el nombre depende del código de la sección provincial, no de la sección.
+
+Distritos, secciones y equivalencias se cargan desde el catálogo de la API de resultados (que sigue funcionando) con el script `02_catalogo.R`.
+
+## Construcción de la base: los scripts, en orden
+
+| Script | Dónde se corre | Qué hace |
+|---|---|---|
+| `01_tablas.sql` | pgAdmin | Crea las 10 tablas con sus claves, restricciones y descripciones (`COMMENT ON`), y carga las elecciones y los cargos |
+| `02_catalogo.R` | RStudio | Baja el catálogo de la API (8 años) y carga distritos, secciones y equivalencias de secciones |
+| `03_archivos_mesa.R` | RStudio | Consulta la API del portal de datos abiertos y baja los archivos por mesa de cada elección (sin las PASO) |
+| `04_parquet.R` | RStudio | Se queda con presidente y diputados, unifica los nombres de las columnas y guarda un Parquet por elección |
+| `05_bigquery.sql` | BigQuery | Limpia (espacios, números, tipos de voto en plural) y suma por sección: votos por agrupación, totales y padrón (cada mesa contada una sola vez). Incluye la verificación con la Comuna 1 |
+| `06_carga.R` | RStudio | Lee los tres CSV descargados de BigQuery, traduce las secciones con las equivalencias y carga agrupaciones, resultados, totales y padrón |
+| `07_espacios.R` | RStudio | Lee la clasificación de listas en espacios (`datos/equivalencias_espacios.csv`), la cruza por nombre con las agrupaciones de la base, carga los 53 espacios y completa el espacio de cada agrupación |
+| `08_vistas.sql` | pgAdmin | Crea las 8 vistas con los cálculos que se repiten: positivos, totales y participación, y votos por espacio, por sección, por provincia y por país |
+| `09_preguntas.sql` | pgAdmin | Una consulta por cada pregunta del trabajo, sobre las vistas |
+| `10_graficos.R` | RStudio | Trae los resultados desde PostgreSQL y arma los gráficos de las preguntas 1, 2 y 5 (carpeta `graficos`) |
+| `exploracion.R` | RStudio | Análisis exploratorio de los archivos por mesa: tamaño, valores de las columnas, electores por mesa, faltantes y valores imposibles |
+
+Resultado de la carga: 53 espacios políticos, 1.653 agrupaciones (todas con espacio asignado), 39.664 filas de resultados, 7.376 de totales y 5.268 de padrón, para las 10 elecciones (generales 2011 a 2025 y segundas vueltas 2015 y 2023). Verificación: la Comuna 1 (presidente, 2023) da los mismos votos en la API, en el archivo por mesa leído con R, en BigQuery y en PostgreSQL.
+
+
+## Vistas
+
+
+| Vista | Nivel | Qué tiene |
+|---|---|---|
+| `v_positivos_seccion` | Sección | Votos positivos (suma de los votos de todas las agrupaciones) |
+| `v_totales_seccion` | Sección | Electores, votantes, positivos, blancos y nulos, con participación y % de blancos y nulos |
+| `v_votos_espacio` | Sección | Votos de cada espacio político |
+| `v_pct_espacio` | Sección | Votos de cada espacio y su % sobre los positivos |
+| `v_votos_espacio_pais` | País | Votos de cada espacio político |
+| `v_positivos_pais` | País | Votos positivos |
+| `v_votos_espacio_provincia` | Provincia | Votos de cada espacio político |
+| `v_positivos_provincia` | Provincia | Votos positivos |
+
+Votantes = positivos + blancos + nulos + recurridos + impugnados + comando. Los votos del Comando Electoral vacíos (NULL) cuentan como 0 (`COALESCE`), porque una suma con NULL da NULL.
+
+Verificación: en la Comuna 1 (presidente, 2023), `v_totales_seccion` da 176.202 electores, 121.250 votantes (68,81%) y 117.488 positivos, y `v_pct_espacio` da los mismos votos por espacio que la verificación de la carga.
+
+
+# 4. Exploración de las fuentes
+
+Pruebas hechas antes del diseño, para conocer las dos fuentes. Los bloques de la API quedan como registro (`eval = FALSE`): la API de resultados dejó de responder.
+
+## Configuración (se corre una sola vez, desde la consola)
+
+```{r, eval = FALSE}
+usethis::edit_r_environ()     # datos de conexión a PostgreSQL
+install.packages("DiagrammeR")
+```
+
+```{r}
+Sys.getenv("PGUSER")
+```
+
+## Conexión con la base
+
+```{r}
+library(DBI)
+
+# Me conecto a la base "Elecciones". Host, puerto, usuario y clave
+# los toma solo del .Renviron.
+con <- dbConnect(RPostgres::Postgres(), dbname = "Elecciones", bigint = "numeric")
+
+# Le pido a PostgreSQL su versión: si responde, la conexión anda.
+dbGetQuery(con, "SELECT version();")
+
+# Lista las tablas de la base.
+dbListTables(con)
+
+# Cierro la conexión.
+dbDisconnect(con)
+```
+
+## Una consulta a la API
+
+```{r, eval = FALSE}
+library(httr2)
+API <- "https://resultados.mininterior.gob.ar/api"
+
+# Armo el pedido: presidente, generales 2023, CABA, Comuna 1
+pedido <- request(API) |>
+  req_url_path_append("resultados", "getResultados") |>
+  req_url_query(anioEleccion = 2023,  # año
+                tipoRecuento = 1,     # 1 = provisorio
+                tipoEleccion = 2,     # 2 = generales
+                categoriaId  = 1,     # 1 = presidente
+                distritoId   = 1,     # 1 = CABA
+                seccionId    = 1) |>  # 1 = Comuna 1
+  req_timeout(60)                     # si en 60 segundos no responde, corta
+
+pedido   # muestra la dirección que se va a consultar, antes de mandarla
+
+respuesta <- req_perform(pedido)
+resp_status(respuesta)   # 200 = salió bien
+
+cuerpo <- resp_body_json(respuesta, simplifyVector = TRUE)
+names(cuerpo)            # qué partes trae la respuesta
+
+cuerpo$estadoRecuento                 # mesas, electores, votantes, participación
+cuerpo$valoresTotalizadosPositivos[, c("idAgrupacion", "nombreAgrupacion", "votos")]
+cuerpo$valoresTotalizadosOtros        # blancos, nulos, etc.
+```
+
+## El archivo por mesa de 2023
+
+```{r}
+library(arrow)
+library(dplyr)
+
+carpeta  <- "C:/Users/leper/Documents/TF-elecciones/datos/archivos_mesa/2023/2023_Generales"
+archivos <- list.files(carpeta, pattern = "\\.csv$", recursive = TRUE, full.names = TRUE)
+archivos
+
+# Elijo el que tiene "Resultado" en el nombre
+archivo_mesas <- archivos[grepl("Resultado", archivos)]
+archivo_mesas
+
+# Lo abro con arrow, sin cargarlo en memoria
+mesas <- open_dataset(archivo_mesas, format = "csv")
+mesas            # columnas y tipo de dato de cada una
+nrow(mesas)      # cantidad de filas
+```
+
+Arrow adivina el tipo de cada columna mirando las primeras filas. Con este archivo se equivoca: `seccionprovincial_id` queda como vacía (`null`) porque las primeras filas son de CABA, y falla cuando aparece Buenos Aires. Por eso se lee todo como texto.
+
+```{r}
+# 1. Tomo los nombres de las columnas del archivo
+columnas <- names(mesas)
+
+# 2. Armo un esquema que dice "todas las columnas son texto (string)"
+lista_tipos <- setNames(rep(list(string()), length(columnas)), columnas)
+esquema <- do.call(schema, lista_tipos)
+
+# 3. Vuelvo a abrir el archivo con ese esquema.
+#    skip = 1 saltea la primera fila (los títulos): al darle el esquema,
+#    arrow ya no la toma como encabezado.
+mesas <- open_dataset(archivo_mesas, format = "csv", schema = esquema, skip = 1)
+mesas   # ahora todas las columnas dicen "string"
+
+# 4. Filtro la Comuna 1. Como todo es texto, los valores van entre comillas.
+comuna1 <- mesas |>
+  filter(cargo_id == "1", distrito_id == "1", seccion_id == "1") |>
+  collect() |>
+  mutate(votos_cantidad = as.integer(votos_cantidad))   # los votos, a número
+
+nrow(comuna1)
+comuna1 |> distinct(circuito_id, mesa_id) |> nrow()   # cantidad de mesas
+
+comuna1 |>
+  filter(votos_tipo == "POSITIVO") |>
+  group_by(agrupacion_id, agrupacion_nombre) |>
+  summarise(votos = sum(votos_cantidad), .groups = "drop") |>
+  arrange(desc(votos))
+
+comuna1 |>
+  group_by(votos_tipo) |>
+  summarise(votos = sum(votos_cantidad))
+```
+
+## Control: API contra archivo por mesa (Comuna 1)
+
+```{r, eval = FALSE}
+# Lo que trajo la API
+api <- cuerpo$valoresTotalizadosPositivos[, c("idAgrupacion", "votos")]
+names(api) <- c("agrupacion_id", "votos_api")
+api$agrupacion_id <- as.character(api$agrupacion_id)  # texto, como en el archivo
+
+# Lo que suma el archivo por mesa
+archivo <- comuna1 |>
+  filter(votos_tipo == "POSITIVO") |>
+  group_by(agrupacion_id) |>
+  summarise(votos_archivo = sum(votos_cantidad))
+
+# Uno las dos tablas por el código de agrupación y resto
+control <- full_join(api, archivo, by = "agrupacion_id") |>
+  mutate(diferencia = votos_api - votos_archivo)
+control
+```
+
+Resultado: la diferencia da 0 en todas las agrupaciones. Para la Comuna 1, la API y el archivo por mesa coinciden.
+
+
+
+
+```{r}
+str(cuerpo$estadoRecuento)
+str(cuerpo$valoresTotalizadosOtros)
+names(cuerpo$valoresTotalizadosPositivos)
+```
+
+## Formato de los archivos por mesa de cada año
+
+Todos los años traen las mismas 23 columnas básicas, con diferencias de forma:
+
+| Diferencia | Años | Cómo se resolvió |
+|---|---|---|
+| Columnas extra: `eleccion_id`, `recuento_id`, `estado_final` | 2023 y 2025 | No se usan: el tipo de elección sale de la carpeta y el recuento es siempre provisorio |
+| Distinto orden de las columnas | Varios | Se leen por nombre, no por posición |
+| "Año" con mayúscula | 2019 | El año sale de la lista de elecciones del script |
+| Códigos con ceros adelante y espacios ("0132", "0557 ") | 2011 a 2019 | Se leen como texto; en BigQuery, `TRIM()` y `SAFE_CAST()` |
+| Tipos de voto en plural (BLANCOS, NULOS…) | 2021 | La suma en BigQuery acepta las dos formas |
+| Sin votos del Comando Electoral | Generales 2011, 2013 y 2015; segundas vueltas 2015 y 2023 | Quedan vacíos (NULL) |
+| Archivo con otro nombre y archivos adicionales | 2025 | Se toma `resultados2025.csv` |
+| Faltan 4 secciones de la general (Antofagasta de la Sierra, Valle Grande, Rivadavia y Santa Victoria) | Segunda vuelta 2015 | Las dos vueltas se comparan con porcentajes |
+
