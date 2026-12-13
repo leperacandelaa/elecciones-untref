@@ -43,6 +43,8 @@ Los archivos de datos grandes (archivos por mesa, Parquet y tablas resumidas de 
 
 `Elecciones.Rmd` documenta el diseño: las preguntas, el modelo conceptual (diagrama entidad-relación), el modelo lógico, las decisiones tomadas y los controles de la carga.
 
+El diagrama entidad-relación se hizo en draw.io: `DER_elecciones.drawio` es el archivo editable y `DER.png`, la imagen.
+
 ## Preguntas que responde
 
 1. ¿Cómo evolucionó el voto a diputados de cada espacio político en el país entre 2011 y 2025?

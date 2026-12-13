@@ -83,70 +83,10 @@ Las diferencias de formato entre años están en la sección 4 ("Formato de los 
 
 ## Diagrama entidad-relación
 
-```{r}
-library(DiagrammeR)
+El diagrama se hizo en draw.io (app.diagrams.net). El archivo editable es `DER_elecciones.drawio` y la imagen exportada, `DER.png`.
 
-grViz('
-graph der {
-  layout = neato
-  start = 1
-  overlap = false
-  splines = true
-  sep = "+12"
-  node [fontname = "Helvetica", fontsize = 11]
-
-  # Entidades (rectángulos); débiles con doble borde
-  node [shape = box, style = filled, fillcolor = "#E8F0FE"]
-  distritos; elecciones; cargos; espacios [label = "espacios_politicos"]
-  node [peripheries = 2]
-  secciones; agrupaciones; equivalencias [label = "equivalencias_secciones"]
-  node [peripheries = 1]
-
-  # Relaciones (rombos); las que identifican a una entidad débil, con doble borde
-  node [shape = diamond, style = filled, fillcolor = "#FDF2D0"]
-  agrupan; obtienen; registran; empadronan; corresponde [label = "corresponde\\na"]
-  node [peripheries = 2]
-  contiene; presentan; compiten [label = "compiten\\nen"]; codifica
-  node [peripheries = 1]
-
-  # Atributos (elipses); clave subrayada; derivados con borde punteado
-  node [shape = ellipse, style = solid, fillcolor = white]
-  d_id [label = <<U>id</U>>]; d_nom [label = "nombre"]
-  s_id [label = <<U>id</U>>]; s_nom [label = "nombre"]; s_sp [label = "sección\\nprovincial"]
-  e_anio [label = <<U>año</U>>]; e_tipo [label = <<U>tipo</U>>]; e_fecha [label = "fecha"]
-  c_id [label = <<U>id</U>>]; c_nom [label = "nombre"]
-  p_id [label = <<U>id</U>>]; p_nom [label = "nombre"]
-  a_id [label = <<U>id</U>>]; a_nom [label = "nombre"]
-  o_vot [label = "votos"]
-  r_bl [label = "blancos"]; r_nu [label = "nulos"]; r_otr [label = "impugnados,\\nrecurridos,\\ncomando"]
-  r_par [label = "participación", style = dashed]
-  m_ele [label = "electores"]; m_mes [label = "mesas"]
-  q_anio [label = <<U>año</U>>]; q_cod [label = <<U>código DINE</U>>]; q_nom [label = "nombre\\nDINE"]
-
-  # Relaciones con su cardinalidad
-  distritos -- contiene [label = "1"];   contiene -- secciones [label = "N"]
-  espacios -- agrupan [label = "1"];     agrupan -- agrupaciones [label = "N"]
-  elecciones -- presentan [taillabel = "1", labeldistance = 2, labelangle = 0]; presentan -- agrupaciones [label = "N"]
-  distritos -- compiten [label = "1"];   compiten -- agrupaciones [label = "N"]
-  agrupaciones -- obtienen [label = "N"]; secciones -- obtienen [label = "N"]; cargos -- obtienen [label = "N"]
-  secciones -- registran [label = "N"]; elecciones -- registran [label = "N"]; cargos -- registran [label = "N"]
-  secciones -- empadronan [label = "N"]; elecciones -- empadronan [label = "N"]
-  distritos -- codifica [label = "1"]; codifica -- equivalencias [label = "N"]
-  secciones -- corresponde [label = "1"]; corresponde -- equivalencias [label = "N"]
-
-  # Atributos de cada entidad y relación
-  distritos -- {d_id d_nom}
-  secciones -- {s_id s_nom s_sp}
-  elecciones -- {e_anio e_tipo e_fecha}
-  cargos -- {c_id c_nom}
-  espacios -- {p_id p_nom}
-  agrupaciones -- {a_id a_nom}
-  obtienen -- {o_vot}
-  registran -- {r_bl r_nu r_otr r_par}
-  empadronan -- {m_ele m_mes}
-  equivalencias -- {q_anio q_cod q_nom}
-}
-')
+```{r, out.width = "100%"}
+knitr::include_graphics("DER.png")
 ```
 
 En las entidades débiles (secciones, agrupaciones y equivalencias_secciones), la parte de la clave subrayada corresponde al discriminador, que en la notación de la clase va con línea punteada.
@@ -232,7 +172,6 @@ Pruebas hechas antes del diseño, para conocer las dos fuentes. Los bloques de l
 
 ```{r, eval = FALSE}
 usethis::edit_r_environ()     # datos de conexión a PostgreSQL
-install.packages("DiagrammeR")
 ```
 
 ```{r}
